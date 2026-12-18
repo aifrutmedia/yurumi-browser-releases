@@ -1,0 +1,214 @@
+name: Сборка Yurumi Browser
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  RELEASES_REPO: ${{ github.repository }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      publish: ${{ steps.ver.outputs.publish }}
+      mac: ${{ steps.ver.outputs.mac }}
+    steps:
+      - name: Есть ли доступ к коду
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          if [ -z "$SOURCE_TOKEN" ]; then echo "::error::Нет секрета SOURCE_TOKEN"; exit 1; fi
+      - uses: actions/checkout@v4
+        with:
+          repository: aifrutmedia/Yurumi-Browser
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - name: Проверка версии
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" -R "$RELEASES_REPO" > /dev/null 2>&1; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+            ASSETS=$(gh release view "v$VERSION" -R "$RELEASES_REPO" --json assets -q '.assets[].name')
+            if echo "$ASSETS" | grep -q "Mac-arm64.dmg$" && echo "$ASSETS" | grep -q "Mac-x64.dmg$"; then echo "mac=false" >> "$GITHUB_OUTPUT"; else echo "mac=true" >> "$GITHUB_OUTPUT"; fi
+            DRAFT=$(gh release view "v$VERSION" -R "$RELEASES_REPO" --json isDraft -q .isDraft)
+            if [ "$DRAFT" != "true" ] && echo "$ASSETS" | grep -qx "latest.yml" && echo "$ASSETS" | grep -qx "latest-linux.yml"; then
+              echo "Версия v$VERSION для Windows и Linux уже выложена."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Версия v$VERSION есть, но не все файлы на месте — дособираю."
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "exists=none" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "mac=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Черновик релиза
+        if: steps.ver.outputs.publish == 'true' && steps.ver.outputs.exists == 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          cat > notes.md <<'NOTES'
+
+          | Система | Файл | Что это |
+          |---|---|---|
+          | 🪟 **Windows** | `Yurumi-Browser-Windows-Setup.exe` | Установщик. Можно выбрать любой диск, обновляется сам |
+          | 🪟 **Windows** | `Yurumi-Browser-Windows-Portable.exe` | Без установки — для флешки |
+          | 🍎 **macOS (M1, M2, M3, M4)** | `Yurumi-Browser-Mac-arm64.dmg` | Для новых Mac на Apple Silicon |
+          | 🍎 **macOS (Intel)** | `Yurumi-Browser-Mac-x64.dmg` | Для старых Mac на Intel |
+          | 🐧 **Linux** | `Yurumi-Browser-Linux.AppImage` | Для любого Linux, обновляется сам |
+          | 🐧 **Linux (Ubuntu, Debian, Mint)** | `Yurumi-Browser-Linux.deb` | Установка через пакет |
+
+          Файлы `latest*.yml` и `.blockmap` скачивать не нужно — по ним браузер находит обновления.
+
+          - **Windows:** «Система Windows защитила ваш компьютер» → **Подробнее** → **Выполнить в любом случае**.
+          - **macOS:** открой dmg, перетащи Yurumi Browser в «Программы». При первом запуске: правый клик по приложению → **Открыть** → **Открыть**. Если пишет «повреждено», выполни в Терминале: `xattr -cr "/Applications/Yurumi Browser.app"`
+          - **Linux AppImage:** правый клик → Свойства → Права → «Разрешить запуск как программу» (или `chmod +x Yurumi-Browser-Linux.AppImage`).
+          NOTES
+          for i in 1 2 3 4 5; do
+            if gh release view "v$VERSION" -R "$RELEASES_REPO" > /dev/null 2>&1; then exit 0; fi
+            gh release create "v$VERSION" -R "$RELEASES_REPO" --draft \
+              --title "Yurumi Browser $VERSION" --notes-file notes.md && exit 0
+            echo "GitHub не ответил, пробую ещё раз через 20 сек…"; sleep 20
+          done
+          exit 1
+
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.mac == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: aifrutmedia/Yurumi-Browser
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install && npm install --no-save playwright-core
+      - name: Защита кода (обфускация) — тест идёт уже на защищённом коде
+        run: node build/protect.js
+      - name: Тест вкладок
+        run: xvfb-run -a --server-args="-screen 0 1280x800x24" node test/tabs-test.js
+
+  build:
+    needs: [prepare, test]
+    if: needs.prepare.outputs.publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+            files: dist/Yurumi-Browser-Windows-Setup.exe dist/Yurumi-Browser-Windows-Setup.exe.blockmap dist/Yurumi-Browser-Windows-Portable.exe dist/latest.yml
+          - os: ubuntu-latest
+            script: dist:linux
+            files: dist/Yurumi-Browser-Linux.AppImage dist/Yurumi-Browser-Linux.deb dist/latest-linux.yml
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: aifrutmedia/Yurumi-Browser
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Установка
+        run: npm install
+      - name: Защита кода (обфускация)
+        run: node build/protect.js
+      - uses: actions/setup-python@v5
+        if: matrix.os != 'ubuntu-latest'
+        with:
+          python-version: '3.12'
+      - name: Подпись Widevine (castlabs EVS)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        env:
+          EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
+          EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
+          EVS_NO_ASK: '1'
+        run: |
+          if [ -z "$EVS_ACCOUNT_NAME" ] || [ -z "$EVS_PASSWD" ]; then
+            echo "::warning::Нет секретов EVS — Widevine без подписи (Spotify может не играть на Windows/Mac)"
+            exit 0
+          fi
+          python -m pip install --upgrade castlabs-evs
+          if python -m castlabs_evs.account reauth --no-ask; then
+            echo "EVS_ENABLED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Не удалось войти в castlabs EVS — сборка без подписи Widevine"
+          fi
+      - name: Сборка
+        run: npm run ${{ matrix.script }}
+      - name: Загрузка в релиз
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          ls -la dist
+          for i in 1 2 3; do
+            gh release upload "v$VERSION" ${{ matrix.files }} -R "$RELEASES_REPO" --clobber && exit 0
+            echo "Загрузка не удалась, пробую ещё раз…"; sleep 15
+          done
+          exit 1
+
+  publish:
+    needs: [prepare, test, build]
+    if: always() && needs.prepare.outputs.publish == 'true' && needs.test.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Опубликовать релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          for i in 1 2 3 4 5; do
+            gh release edit "v$VERSION" -R "$RELEASES_REPO" --draft=false --latest && exit 0
+            echo "GitHub не ответил, пробую ещё раз через 15 сек…"; sleep 15
+          done
+          exit 1
+
+  build-mac:
+    needs: [prepare, test]
+    if: needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.mac == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: aifrutmedia/Yurumi-Browser
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Установка
+        run: npm install
+      - name: Защита кода (обфускация)
+        run: node build/protect.js
+      - name: Сборка
+        run: npm run dist:mac
+      - name: Загрузка в релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            gh release view "v$VERSION" -R "$RELEASES_REPO" > /dev/null 2>&1 && break
+            echo "Жду, пока выйдет релиз…"; sleep 30
+          done
+          for i in 1 2 3; do
+            gh release upload "v$VERSION" dist/*.dmg -R "$RELEASES_REPO" --clobber && exit 0
+            sleep 15
+          done
+          exit 1
