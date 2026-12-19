@@ -20,9 +20,22 @@ jobs:
           mkdir ext && (cd ext && unzip -q ../ext.crx || true)
           ls -R ext | head -50
       - name: Analyze
+        timeout-minutes: 3
         run: |
           cd ext
           echo '=== MANIFEST'; cat manifest.json
-          echo '=== FILES'; find . -name '*.js' | head -40
-          echo '=== CM_UPDATE'; grep -rhoE '.{0,600}cm_update.{0,600}' --include=*.js . | head -5
-          echo '=== CHROME APIS'; grep -rhoE 'chrome\.[a-zA-Z]+(\.[a-zA-Z]+)*' --include=*.js . | sort | uniq -c | sort -rn | head -120
+          echo '=== FILES'; find . -name '*.js' -printf '%s %p\n' | sort -rn | head -40
+          python3 - <<'PY'
+          import os, re, collections
+          apis = collections.Counter()
+          for root, _, files in os.walk('.'):
+              for f in files:
+                  if not f.endswith('.js'): continue
+                  t = open(os.path.join(root, f), encoding='utf-8', errors='ignore').read()
+                  for m in re.finditer(r'chrome\.[a-zA-Z]+(?:\.[a-zA-Z]+){0,3}', t): apis[m.group(0)] += 1
+                  i = t.find('cm_update')
+                  while i != -1:
+                      print('=== CM_UPDATE in', f); print(t[max(0, i-1500):i+300]); i = t.find('cm_update', i+1)
+          print('=== CHROME APIS')
+          for k, v in apis.most_common(150): print(v, k)
+          PY
