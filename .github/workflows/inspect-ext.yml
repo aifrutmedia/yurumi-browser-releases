@@ -1,0 +1,26 @@
+name: Inspect extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: Chrome Web Store extension id
+        required: true
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download
+        run: |
+          ID="${{ inputs.id }}"
+          echo "$ID" | grep -Eq '^[a-p]{32}$' || exit 1
+          curl -sL -o ext.crx "https://clients2.google.com/service/update2/crx?response=redirect&acceptformat=crx2,crx3&prodversion=152.0.7977.0&x=id%3D$ID%26installsource%3Dondemand%26uc"
+          ls -la ext.crx
+          mkdir ext && (cd ext && unzip -q ../ext.crx || true)
+          ls -R ext | head -50
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ext
+          path: ext
+          retention-days: 1
