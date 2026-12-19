@@ -19,8 +19,10 @@ jobs:
           ls -la ext.crx
           mkdir ext && (cd ext && unzip -q ../ext.crx || true)
           ls -R ext | head -50
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ext
-          path: ext
-          retention-days: 1
+      - name: Analyze
+        run: |
+          cd ext
+          echo '=== MANIFEST'; cat manifest.json
+          echo '=== FILES'; find . -name '*.js' | head -40
+          echo '=== CM_UPDATE'; grep -rhoE '.{0,600}cm_update.{0,600}' --include=*.js . | head -5
+          echo '=== CHROME APIS'; grep -rhoE 'chrome\.[a-zA-Z]+(\.[a-zA-Z]+)*' --include=*.js . | sort | uniq -c | sort -rn | head -120
